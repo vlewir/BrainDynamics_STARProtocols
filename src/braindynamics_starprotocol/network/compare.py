@@ -1,50 +1,55 @@
 import numpy as np
 from cliffs_delta import cliffs_delta
 
-def compare_ews_Cliffs_delta(A:np.ndarray, B:np.ndarray)->tuple:
-	"""Function that computes Cliff's delta metric for two sets of edge weights (EWD samples). Because the EWD is a bimodal distribution, we calculate separately for the negative and for the positive parts of the distribution.
+def _safe_cliffs_delta(a:np.ndarray, b:np.ndarray)->float:
+	"""Cliff's delta of two samples, or NaN if either sample is empty."""
+	if a.size == 0 or b.size == 0:
+		return np.nan
+	d, _ = cliffs_delta(a, b)
+	return d
+
+def _check_rows(A:np.ndarray, B:np.ndarray)->tuple:
+	"""Returns (number of rows, True if either array has no samples).
+	An array with no samples (e.g. loaded from an empty filelist, shape (0, 0)) is allowed to have a different number of rows."""
+	if A.size == 0 or B.size == 0:
+		return max(A.shape[0], B.shape[0]), True
+	if A.shape[0] != B.shape[0]:
+		raise ValueError(f"Uneven number of rows in the input arrays: {A.shape[0]} != {B.shape[0]}")
+	return A.shape[0], False
+
+def compare_ews_Cliffs_delta(A:np.ndarray, B:np.ndarray, split_by:float|None=0)->tuple|np.ndarray:
+	"""Function that computes Cliff's delta metric for two sets of edge weights (EWD samples), for each edge.
+	Because the EWD is a bimodal distribution, by the samples are split around 0 and the metric is computed separately for the lower (negative) and upper (positive) parts of the distribution.
 
 	Args:
 		A (np.ndarray): First array of edge weights with shape: <number of edges>, <number of trials>
 		B (np.ndarray): Second array of edge weights with shape: <number of edges>, <number of trials>
+		split_by (float|None, optional): value around which the samples are split. None -> no split, a single delta per edge. Defaults to 0.
 
 	Raises:
 		ValueError: Length of the first dimension (number of edges) don't match in the two arrays.
 
 	Returns:
-		tuple: Two arrays representing Cliff's delta metric of the positive and negative parts, for each edge.
+		tuple : a tuple (deltas_n, deltas_p) of two arrays holding Cliff's delta of the lower (negative) and upper (positive) parts, for each edge.
+			Entries are NaN where a part is empty in either array (all NaN if either array has no trials).
+			If split_by is None, a single array of deltas (one per edge) is returned instead.
 	"""
-	if A.shape[0] != B.shape[0]:
-		raise ValueError(f"Uneven number of rows (edges) in the input arrays: {A.shape[0]} != {B.shape[0]}")
+	edge_nr, any_empty = _check_rows(A, B)
 
-	edge_nr = A.shape[0]
+	if split_by is None:
+		return compare_nds_Cliffs_delta(A, B)
+	if any_empty:
+		return np.full(edge_nr, np.nan), np.full(edge_nr, np.nan)
 
-    # Cliff's delta values for the positive and negative parts of the bimodal EWD
-	deltas_p = []
+    # Cliff's delta values for the lower (negative) and upper (positive) parts of the bimodal EWD
 	deltas_n = []
+	deltas_p = []
 
 	for i in range(edge_nr):
-		# positive part of EWD
-		pos_A = A[i][np.where(A[i] >= 0)]
-		pos_B = B[i][np.where(B[i] >= 0)]
-		if pos_A.size > 0 and pos_B.size > 0: # check if positive part exists
-			d, _ = cliffs_delta(pos_A, pos_B) 
-			deltas_p += [d]
-		else:
-			deltas_p += [np.nan]
-		# negative part
-		neg_A = A[i][np.where(A[i] < 0)]
-		neg_B = B[i][np.where(B[i] < 0)]
-		if neg_A.size > 0 and neg_B.size > 0: # check if negative part exists
-		    d, _ = cliffs_delta(neg_A, neg_B)
-		    deltas_n += [d]
-		else:
-		    deltas_n += [np.nan]
+		deltas_n += [_safe_cliffs_delta(A[i][A[i] < split_by], B[i][B[i] < split_by])]
+		deltas_p += [_safe_cliffs_delta(A[i][A[i] >= split_by], B[i][B[i] >= split_by])]
 
-	deltas_p = np.asarray(deltas_p)
-	deltas_n = np.asarray(deltas_n)
-
-	return deltas_n, deltas_p
+	return np.asarray(deltas_n), np.asarray(deltas_p)
 
 def compare_nds_Cliffs_delta(A:np.ndarray, B:np.ndarray)->np.ndarray:
 	"""Function that computes Cliff's delta metric for two sets of node distances (NDD values).
@@ -57,64 +62,28 @@ def compare_nds_Cliffs_delta(A:np.ndarray, B:np.ndarray)->np.ndarray:
 		ValueError: Length of first dimension (number of nodes) don't match in the two arrays.
 
 	Returns:
-		np.ndarray: Array representing Cliff's delta metric for each node.
+		np.ndarray: Array representing Cliff's delta metric for each node (NaN where a node's sample is empty in either array).
 	"""
-	if A.shape[0] != B.shape[0]:
-		raise ValueError(f"Uneven number of rows (nodes) in the input arrays: {A.shape[0]} != {B.shape[0]}")
+	node_nr, any_empty = _check_rows(A, B)
+	if any_empty:
+		return np.full(node_nr, np.nan)
 
-	node_nr = A.shape[0]
+	return np.asarray([_safe_cliffs_delta(A[i], B[i]) for i in range(node_nr)])
 
-	deltas = []
-
-	for i in range(node_nr):
-		d, _ = cliffs_delta(A[i], B[i])
-		deltas += [d]
-
-	deltas = np.asarray(deltas)
-
-	return deltas
-
-def compare_news_Cliffs_delta(A:np.ndarray, B:np.ndarray)->tuple:
-	"""Function that computes Cliff's delta metric for two sets of node edge weights (N-EWD values). Because the N-EWD is a bimodal distribution, we calculate separately for the negative and for the positive parts of the distribution.
+def compare_news_Cliffs_delta(A:np.ndarray, B:np.ndarray, split_by:float|None=0)->tuple|np.ndarray:
+	"""Function that computes Cliff's delta metric for two sets of node edge weights (N-EWD values), for each node.
+	Because the N-EWD is a bimodal distribution, by the samples are split around 0 and the metric is computed separately for the lower (negative) and upper (positive) parts of the distribution.
+	Same computation as `compare_ews_Cliffs_delta`, applied per node.
 
 	Args:
-		A (np.ndarray): First array of node distances with shape: <number of nodes>, (<number of nodes> - 1)*<total number of trials 1>.
-		B (np.ndarray): Second array of node distances with shape: <number of nodes>, (<number of nodes> - 1)*<total number of trials 2>.
-
+		A (np.ndarray): First array of node edge weights with shape: <number of nodes>, (<number of nodes> - 1)*<total number of trials 1>.
+		B (np.ndarray): Second array of node edge weights with shape: <number of nodes>, (<number of nodes> - 1)*<total number of trials 2>.
+		
 	Raises:
 		ValueError: Length of first dimension (number of nodes) don't match in the two arrays.
 
 	Returns:
-		tuple: Two arrays representing Cliff's delta metric of the positive and negative parts, for each node.
+		tuple: a tuple (deltas_n, deltas_p) of two arrays holding Cliff's delta of the lower (negative) and upper (positive) parts, for each node.
+		Entries are NaN where a part is empty in either array.
 	"""
-	if A.shape[0] != B.shape[0]:
-		raise ValueError(f"Uneven number of rows (nodes) in the input arrays: {A.shape[0]} != {B.shape[0]}")
-
-	node_nr = A.shape[0]
-
-    # Cliff's delta values for the positive and negative parts of the bimodal N-EWD
-	deltas_p = []
-	deltas_n = []
-
-	for i in range(node_nr):
-		# positive part of N-EWD
-		pos_A = A[i][np.where(A[i] >= 0)]
-		pos_B = B[i][np.where(B[i] >= 0)]
-		if pos_A.size > 0 and pos_B.size > 0: # check if positive part exists
-			d, _ = cliffs_delta(pos_A, pos_B) 
-			deltas_p += [d]
-		else:
-			deltas_p += [np.nan]
-		# negative part
-		neg_A = A[i][np.where(A[i] < 0)]
-		neg_B = B[i][np.where(B[i] < 0)]
-		if neg_A.size > 0 and neg_B.size > 0: # check if negative part exists
-		    d, _ = cliffs_delta(neg_A, neg_B)
-		    deltas_n += [d]
-		else:
-		    deltas_n += [np.nan]
-
-	deltas_p = np.asarray(deltas_p)
-	deltas_n = np.asarray(deltas_n)
-
-	return deltas_n, deltas_p
+	return compare_ews_Cliffs_delta(A, B, split_by=split_by)
